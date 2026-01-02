@@ -165,8 +165,9 @@ public class IcebergMergeSink
                 return writePositionDeletes(writer, rowsToDelete);
             }
             catch (RuntimeException e) {
-                if (isFileAlreadyExistsException(e)) {
-                    lastException = (FileAlreadyExistsException) e.getCause();
+                Optional<FileAlreadyExistsException> fileExistsException = findFileAlreadyExistsException(e);
+                if (fileExistsException.isPresent()) {
+                    lastException = fileExistsException.get();
                     log.warn(
                             e,
                             "Position delete file already exists (attempt %d of %d), retrying with new file name for data file: %s",
@@ -181,15 +182,15 @@ public class IcebergMergeSink
         throw new RuntimeException("Failed to write position deletes after " + MAX_POSITION_DELETE_WRITE_RETRIES + " attempts", lastException);
     }
 
-    private static boolean isFileAlreadyExistsException(Throwable throwable)
+    private static Optional<FileAlreadyExistsException> findFileAlreadyExistsException(Throwable throwable)
     {
         while (throwable != null) {
-            if (throwable instanceof FileAlreadyExistsException) {
-                return true;
+            if (throwable instanceof FileAlreadyExistsException fileAlreadyExistsException) {
+                return Optional.of(fileAlreadyExistsException);
             }
             throwable = throwable.getCause();
         }
-        return false;
+        return Optional.empty();
     }
 
     @Override
