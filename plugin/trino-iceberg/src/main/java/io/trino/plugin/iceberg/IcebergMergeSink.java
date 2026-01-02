@@ -13,6 +13,7 @@
  */
 package io.trino.plugin.iceberg;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableMap;
 import io.airlift.json.JsonCodec;
 import io.airlift.log.Logger;
@@ -182,7 +183,8 @@ public class IcebergMergeSink
         throw new RuntimeException("Failed to write position deletes after " + MAX_POSITION_DELETE_WRITE_RETRIES + " attempts", lastException);
     }
 
-    private static Optional<FileAlreadyExistsException> findFileAlreadyExistsException(Throwable throwable)
+    @VisibleForTesting
+    static Optional<FileAlreadyExistsException> findFileAlreadyExistsException(Throwable throwable)
     {
         while (throwable != null) {
             if (throwable instanceof FileAlreadyExistsException fileAlreadyExistsException) {
@@ -199,7 +201,8 @@ public class IcebergMergeSink
         insertPageSink.abort();
     }
 
-    private PositionDeleteWriter createPositionDeleteWriter(String dataFilePath, PartitionSpec partitionSpec, String partitionDataJson)
+    @VisibleForTesting
+    PositionDeleteWriter createPositionDeleteWriter(String dataFilePath, PartitionSpec partitionSpec, String partitionDataJson)
     {
         Optional<PartitionData> partitionData = Optional.empty();
         if (partitionSpec.isPartitioned()) {
