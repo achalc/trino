@@ -15,6 +15,7 @@ package io.trino.plugin.iceberg;
 
 import com.google.common.collect.ImmutableMap;
 import io.airlift.json.JsonCodec;
+import io.airlift.log.Logger;
 import io.airlift.slice.Slice;
 import io.trino.filesystem.TrinoFileSystem;
 import io.trino.plugin.iceberg.delete.PositionDeleteWriter;
@@ -34,6 +35,7 @@ import org.roaringbitmap.longlong.ImmutableLongBitmapDataProvider;
 import org.roaringbitmap.longlong.LongBitmapDataProvider;
 import org.roaringbitmap.longlong.Roaring64Bitmap;
 
+import java.nio.file.FileAlreadyExistsException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -53,6 +55,9 @@ import static java.util.concurrent.CompletableFuture.completedFuture;
 public class IcebergMergeSink
         implements ConnectorMergeSink
 {
+    private static final Logger log = Logger.get(IcebergMergeSink.class);
+    private static final int MAX_POSITION_DELETE_WRITE_RETRIES = 3;
+
     private final LocationProvider locationProvider;
     private final IcebergFileWriterFactory fileWriterFactory;
     private final TrinoFileSystem fileSystem;
@@ -137,15 +142,54 @@ public class IcebergMergeSink
         writtenBytes = insertPageSink.getCompletedBytes();
 
         fileDeletions.forEach((dataFilePath, deletion) -> {
-            PositionDeleteWriter writer = createPositionDeleteWriter(
+            fragments.addAll(writePositionDeletesWithRetry(
                     dataFilePath.toStringUtf8(),
                     partitionsSpecs.get(deletion.partitionSpecId()),
-                    deletion.partitionDataJson());
-
-            fragments.addAll(writePositionDeletes(writer, deletion.rowsToDelete()));
+                    deletion.partitionDataJson(),
+                    deletion.rowsToDelete()));
         });
 
         return completedFuture(fragments);
+    }
+
+    private Collection<Slice> writePositionDeletesWithRetry(
+            String dataFilePath,
+            PartitionSpec partitionSpec,
+            String partitionDataJson,
+            ImmutableLongBitmapDataProvider rowsToDelete)
+    {
+        FileAlreadyExistsException lastException = null;
+        for (int attempt = 0; attempt < MAX_POSITION_DELETE_WRITE_RETRIES; attempt++) {
+            PositionDeleteWriter writer = createPositionDeleteWriter(dataFilePath, partitionSpec, partitionDataJson);
+            try {
+                return writePositionDeletes(writer, rowsToDelete);
+            }
+            catch (RuntimeException e) {
+                if (isFileAlreadyExistsException(e)) {
+                    lastException = (FileAlreadyExistsException) e.getCause();
+                    log.warn(
+                            e,
+                            "Position delete file already exists (attempt %d of %d), retrying with new file name for data file: %s",
+                            attempt + 1,
+                            MAX_POSITION_DELETE_WRITE_RETRIES,
+                            dataFilePath);
+                    continue;
+                }
+                throw e;
+            }
+        }
+        throw new RuntimeException("Failed to write position deletes after " + MAX_POSITION_DELETE_WRITE_RETRIES + " attempts", lastException);
+    }
+
+    private static boolean isFileAlreadyExistsException(Throwable throwable)
+    {
+        while (throwable != null) {
+            if (throwable instanceof FileAlreadyExistsException) {
+                return true;
+            }
+            throwable = throwable.getCause();
+        }
+        return false;
     }
 
     @Override
